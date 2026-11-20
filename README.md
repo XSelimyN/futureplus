@@ -26,7 +26,7 @@ It sits in the same `mods` folder as Future and works together with it. For exam
 | Visual | Hand Tweaks | Hand/item position and swing settings |
 | Visual | Hand Shader | Shader effects on the hand |
 | Visual | KillEffects | Colored lightning where a killed player died (Global / Custom / Rainbow / Vanilla, 0.1–5 s) and a kill sound (`assets/futureplus/sounds/kill`) |
-| Client | Font+ | A sharp (HD) Arial based text engine |
+| Client | Font+ | An HD Arial based text engine; the `Text softness` setting rounds the glyph edges (0 = sharp) |
 
 The ClickGUI opens with Right Shift by default. Chat commands use the `,` prefix (e.g. `,friend`).
 
@@ -72,7 +72,7 @@ src/main/resources/assets/futureplus/          font, ClickGUI textures, icon
 | `GrimCrystalUtil` | Grim crystal damage (hidden) |
 | `GrimDiag` | Grim diagnostics (hidden): with Debug on, logs the server's answer to every Grim placement |
 | `BoxAnimator` | Open / fade animation of world boxes (PistonAura render) |
-| `FontMod`, `HdText`, `AwtGlyphProvider`, `ScaledGlyphs` | Text engine |
+| `FontMod`, `HdText`, `AwtGlyphProvider`, `ScaledGlyphs`, `TextSoften` | Text engine |
 | `SkyRender`, `SkyTextures` | Skybox drawing and texture generation |
 | `VisualState` | Visual module state, color helpers, friend list |
 

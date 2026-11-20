@@ -13,6 +13,8 @@ import net.minecraft.network.protocol.game.ServerboundSetCarriedItemPacket;
 import net.minecraft.network.protocol.game.ServerboundUseItemOnPacket;
 import net.minecraft.resources.Identifier;
 import net.minecraft.world.InteractionHand;
+import net.minecraft.world.entity.Entity;
+import net.minecraft.world.entity.decoration.ItemFrame;
 import net.minecraft.world.entity.player.Player;
 import net.minecraft.world.item.Item;
 import net.minecraft.world.item.Items;
@@ -58,6 +60,7 @@ public final class AntiPhase {
     private static int PER_TICK = 2;
     private static boolean SKIP_FRIENDS = true;
     private static boolean HEAD_TOO = false;
+    private static int MODE = 0; // 0: scaffolding, 1: item frame
 
     private static final Item[] FALLBACK_BLOCKS = { Items.COBBLESTONE, Items.DIRT, Items.NETHERRACK };
 
@@ -65,6 +68,8 @@ public final class AntiPhase {
     private static boolean enabled = false;
     private static int cooldown, tickNo;
     private static final Map<BlockPos, Integer> pending = new HashMap<>();
+    /** Frame cells confirmed by the server; lets us detect a broken frame and retry immediately. */
+    private static final java.util.Set<BlockPos> confirmedFrames = new java.util.HashSet<>();
     /** Players' server position on the previous tick (movement direction estimate). */
     private static final Map<Integer, Vec3> lastPos = new HashMap<>();
 
@@ -79,7 +84,7 @@ public final class AntiPhase {
     }
 
     public static boolean isEnabled() { return enabled; }
-    public static void setEnabled(boolean v) { enabled = v; pending.clear(); lastPos.clear(); cooldown = 0; }
+    public static void setEnabled(boolean v) { enabled = v; pending.clear(); confirmedFrames.clear(); lastPos.clear(); cooldown = 0; }
     public static KeyMapping getKeyMapping() { return toggleKey; }
 
     public static List<Setting> getSettings() {
@@ -88,16 +93,18 @@ public final class AntiPhase {
         s.add(Setting.num("Placement range", 2, 6, 0.5, () -> PLACE_REACH, v -> PLACE_REACH = v));
         s.add(Setting.num("Cooldown (ticks)", 0, 10, 1, () -> COOLDOWN, v -> COOLDOWN = (int) v));
         s.add(Setting.num("Blocks per tick", 1, 4, 1, () -> PER_TICK, v -> PER_TICK = (int) v));
+        s.add(Setting.choice("Mode", new String[] { "Scaffolding", "Frame" }, () -> MODE, v -> MODE = v));
         s.add(Setting.bool("Skip friends", () -> SKIP_FRIENDS, v -> SKIP_FRIENDS = v));
         s.add(Setting.bool("Include head block", () -> HEAD_TOO, v -> HEAD_TOO = v));
         return s;
     }
 
     private static void tick(Minecraft mc) {
-        if (mc.player == null || mc.level == null || mc.gameMode == null || mc.getConnection() == null) { pending.clear(); lastPos.clear(); return; }
+        if (mc.player == null || mc.level == null || mc.gameMode == null || mc.getConnection() == null) { pending.clear(); confirmedFrames.clear(); lastPos.clear(); return; }
         while (toggleKey.consumeClick()) setEnabled(!enabled);   
         if (!enabled) return;
         tickNo++;
+        refreshConfirmedFrames(mc);
         // expired cells, or ones that look filled now (client prediction/server confirmation), leave the list;
         // if the server refuses, the block goes back to empty and is retried a ping later at the earliest (not every tick)
         // (as placement is unpredicted, the block in the world is what the server sent; no ghost blocks)
@@ -115,6 +122,8 @@ public final class AntiPhase {
         int placed = 0;
         int expire = tickNo + 2 * pingTicks(mc) + 3;
         for (Player t : targets) {
+            // A phased player is already intersecting solid collision geometry. Avoid spending placements on them.
+            if (isPhasing(mc, t)) continue;
             for (BlockPos cell : cells(t, motion.getOrDefault(t.getId(), Vec3.ZERO))) {
                 if (placed >= PER_TICK) break;
                 if (pending.containsKey(cell) || !isEmpty(mc, cell) || touches(safe, cell)) continue;
@@ -123,6 +132,10 @@ public final class AntiPhase {
             if (placed >= PER_TICK) break;
         }
         if (placed > 0) cooldown = COOLDOWN;
+    }
+
+    private static boolean isPhasing(Minecraft mc, Player player) {
+        return !mc.level.noCollision(player, player.getBoundingBox());
     }
 
     private static int pingTicks(Minecraft mc) {
@@ -207,11 +220,39 @@ public final class AntiPhase {
     }
 
     private static boolean isEmpty(Minecraft mc, BlockPos p) {
+        if (MODE == 1 && hasItemFrame(mc, p)) return false;
         BlockState s = mc.level.getBlockState(p);
         return (s.isAir() || s.canBeReplaced()) && !s.is(Blocks.SCAFFOLDING);
     }
 
+    private static boolean hasItemFrame(Minecraft mc, BlockPos p) {
+        return !mc.level.getEntities((Entity) null, new AABB(p).inflate(0.2), e -> e instanceof ItemFrame).isEmpty();
+    }
+
+    private static void refreshConfirmedFrames(Minecraft mc) {
+        if (MODE != 1) {
+            confirmedFrames.clear();
+            return;
+        }
+        for (BlockPos cell : pending.keySet()) if (hasItemFrame(mc, cell)) confirmedFrames.add(cell);
+        var it = confirmedFrames.iterator();
+        while (it.hasNext()) {
+            BlockPos cell = it.next();
+            if (hasItemFrame(mc, cell)) continue;
+            it.remove();
+            pending.remove(cell); // frame was broken; don't wait for the old placement timeout
+        }
+    }
+
     private static boolean fill(Minecraft mc, BlockPos cell, Player t) {
+        if (MODE == 1) {
+            int frameSlot = findHotbar(mc, Items.ITEM_FRAME);
+            if (frameSlot < 0) return false;
+            BlockHitResult frameSupport = supportBelow(mc, cell);
+            if (frameSupport == null) return false;
+            clickPlace(mc, frameSupport, frameSlot);
+            return true;
+        }
         int slot = findHotbar(mc, Items.SCAFFOLDING);
         // scaffolding with no support under it (solid ground or a scaffold chain within 6) is refused by the server: fall back to a normal block
         if (slot >= 0 && !Blocks.SCAFFOLDING.defaultBlockState().canSurvive(mc.level, cell)) slot = -1;
@@ -258,6 +299,19 @@ public final class AntiPhase {
             if (score < bestScore) { bestScore = score; best = new BlockHitResult(pt, face, n, false); }
         }
         return best;
+    }
+
+    /** Item frames in Frame mode are mounted on the top face of the block directly below the target's feet. */
+    private static BlockHitResult supportBelow(Minecraft mc, BlockPos cell) {
+        BlockPos support = cell.below();
+        BlockState state = mc.level.getBlockState(support);
+        if (state.isAir() || state.canBeReplaced() || state.liquid() || state.is(Blocks.SCAFFOLDING)) return null;
+        Vec3 eye = mc.player.getEyePosition();
+        // Match scaffolding's placement behavior: send a valid support-face hit even when
+        // another block hides it. The server decides whether through-wall placement is allowed.
+        Vec3 hitPos = new Vec3(cell.getX() + 0.5, cell.getY(), cell.getZ() + 0.5);
+        if (eye.distanceTo(hitPos) > PLACE_REACH) return null;
+        return new BlockHitResult(hitPos, Direction.UP, support, false);
     }
 
     private static void clickPlace(Minecraft mc, BlockHitResult hit, int slot) {

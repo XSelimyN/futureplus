@@ -1,0 +1,172 @@
+diff --git a/README.md b/README.md
+index 039b493..f461962 100644
+--- a/README.md
++++ b/README.md
+@@ -26,7 +26,7 @@ It sits in the same `mods` folder as Future and works together with it. For exam
+ | Visual | Hand Tweaks | Hand/item position and swing settings |
+ | Visual | Hand Shader | Shader effects on the hand |
+ | Visual | KillEffects | Colored lightning where a killed player died (Global / Custom / Rainbow / Vanilla, 0.1–5 s) and a kill sound (`assets/futureplus/sounds/kill`) |
+-| Client | Font+ | A sharp (HD) Arial based text engine |
++| Client | Font+ | An HD Arial based text engine; the `Text softness` setting rounds the glyph edges (0 = sharp) |
+ 
+ The ClickGUI opens with Right Shift by default. Chat commands use the `,` prefix (e.g. `,friend`).
+ 
+@@ -72,7 +72,7 @@ src/main/resources/assets/futureplus/          font, ClickGUI textures, icon
+ | `GrimCrystalUtil` | Grim crystal damage (hidden) |
+ | `GrimDiag` | Grim diagnostics (hidden): with Debug on, logs the server's answer to every Grim placement |
+ | `BoxAnimator` | Open / fade animation of world boxes (PistonAura render) |
+-| `FontMod`, `HdText`, `AwtGlyphProvider`, `ScaledGlyphs` | Text engine |
++| `FontMod`, `HdText`, `AwtGlyphProvider`, `ScaledGlyphs`, `TextSoften` | Text engine |
+ | `SkyRender`, `SkyTextures` | Skybox drawing and texture generation |
+ | `VisualState` | Visual module state, color helpers, friend list |
+ 
+diff --git a/src/client/java/com/futureplus/client/AwtGlyphProvider.java b/src/client/java/com/futureplus/client/AwtGlyphProvider.java
+index 8a9dea9..3dd359e 100644
+--- a/src/client/java/com/futureplus/client/AwtGlyphProvider.java
++++ b/src/client/java/com/futureplus/client/AwtGlyphProvider.java
+@@ -146,7 +146,8 @@ final class AwtGlyphProvider implements GlyphProvider {
+         Rectangle b = gv.getPixelBounds(FRC, 0f, 0f);
+         if (b.width <= 0 || b.height <= 0) return null;
+ 
+-        int pad = 1;
++        float sigma = FontMod.softness();
++        int pad = 1 + TextSoften.padFor(sigma);                  // extra margin so the soft edge isn't clipped
+         int w = b.width + pad * 2, h = b.height + pad * 2;
+         BufferedImage img = new BufferedImage(w, h, BufferedImage.TYPE_INT_ARGB);
+         Graphics2D g2 = img.createGraphics();
+@@ -163,7 +164,15 @@ final class AwtGlyphProvider implements GlyphProvider {
+         // getRGB converts colors pixel by pixel; reading alpha from the raw array is much faster
+         int[] argb = ((DataBufferInt) img.getRaster().getDataBuffer()).getData();
+         byte[] lum = new byte[w * h];
+-        for (int i = 0; i < lum.length; i++) lum[i] = LUT[argb[i] >>> 24];
++        if (sigma > 0f) {
++            // soften the raw coverage first, then apply the contrast curve
++            float[] cov = new float[lum.length];
++            for (int i = 0; i < cov.length; i++) cov[i] = (argb[i] >>> 24) / 255f;
++            cov = TextSoften.blur(cov, w, h, sigma);
++            for (int i = 0; i < lum.length; i++) lum[i] = LUT[Math.min(255, Math.round(cov[i] * 255f))];
++        } else {
++            for (int i = 0; i < lum.length; i++) lum[i] = LUT[argb[i] >>> 24];
++        }
+         return new Raster(lum, w, h, b.x - pad, b.y - pad);
+     }
+ 
+diff --git a/src/client/java/com/futureplus/client/FontMod.java b/src/client/java/com/futureplus/client/FontMod.java
+index 65d5e60..7ee61f2 100644
+--- a/src/client/java/com/futureplus/client/FontMod.java
++++ b/src/client/java/com/futureplus/client/FontMod.java
+@@ -47,11 +47,13 @@ public final class FontMod {
+     // reference partial pixel ratio 0.396 / coverage 0.726; unhinted 0.395 / 0.696; hinted 0.247 / 0.821 (pixelated, bold)
+     private static boolean antialias = true, fractional = true;
+     private static double contrast = 0.5;   // the user's preference
++    private static double softness = 0.45;  // glyph edge softening (Gaussian sigma, screen pixels; 0 = sharp)
+     private static boolean reloadPending = false;
+ 
+     static boolean antialias() { return antialias; }
+     static boolean fractional() { return fractional; }
+     static float contrast() { return (float) contrast; }
++    static float softness() { return (float) softness; }
+ 
+     /** Raster setting changed: rebuild the HD textures; the game font reloads when the ClickGui closes. */
+     private static void rasterChanged() {
+@@ -161,6 +163,7 @@ public final class FontMod {
+                 Setting.bool("Antialiasing", () -> antialias, v -> { if (antialias != v) { antialias = v; rasterChanged(); } }),
+                 Setting.bool("Fractional metrics", () -> fractional, v -> { if (fractional != v) { fractional = v; rasterChanged(); } }),
+                 Setting.num("Text contrast", 0.5, 2.0, 0.05, () -> contrast, v -> { if (Math.abs(contrast - v) > 1e-6) { contrast = v; rasterChanged(); } }),
++                Setting.num("Text softness", 0.0, 1.5, 0.05, () -> softness, v -> { if (Math.abs(softness - v) > 1e-6) { softness = v; rasterChanged(); } }),
+                 Setting.bool("Glow (HUD only)", () -> glow, v -> glow = v),
+                 Setting.num("Glow strength", 1, 10, 1, () -> glowStrength, v -> glowStrength = (int) v).when(() -> glow),
+                 Setting.num("Glow radius", 1, 8, 1, () -> glowRadius, v -> glowRadius = (int) v).when(() -> glow),
+diff --git a/src/client/java/com/futureplus/client/HdText.java b/src/client/java/com/futureplus/client/HdText.java
+index b52bc21..e16d813 100644
+--- a/src/client/java/com/futureplus/client/HdText.java
++++ b/src/client/java/com/futureplus/client/HdText.java
+@@ -152,7 +152,8 @@ final class HdText {
+         xs[s.length()] = adv;
+ 
+         int blurR = sigma > 0 ? (int) Math.ceil(sigma * 3) : 0;
+-        int pad = 2 + blurR + (style >= 2 ? linePx / 4 : 0); // italic overhang + halo margin
++        float soft = FontMod.softness();
++        int pad = 2 + blurR + TextSoften.padFor(soft) + (style >= 2 ? linePx / 4 : 0); // italic overhang + halo + soft edge margin
+         int w = (int) Math.ceil(adv) + pad * 2;
+         int h = linePx + pad * 2;
+         float baseline = pad + Math.round((linePx - (asc + desc)) / 2f + asc); // baseline on a whole pixel
+@@ -175,7 +176,14 @@ final class HdText {
+         int n = w * h;
+         int[] argb = ((java.awt.image.DataBufferInt) img.getRaster().getDataBuffer()).getData();
+         float[] a = new float[n];
+-        for (int i = 0; i < n; i++) a[i] = CURVE[argb[i] >>> 24];
++        if (soft > 0f) {
++            // soften the raw coverage first, then apply the contrast curve
++            for (int i = 0; i < n; i++) a[i] = (argb[i] >>> 24) / 255f;
++            a = TextSoften.blur(a, w, h, soft);
++            for (int i = 0; i < n; i++) a[i] = CURVE[Math.min(255, Math.round(a[i] * 255f))];
++        } else {
++            for (int i = 0; i < n; i++) a[i] = CURVE[argb[i] >>> 24];
++        }
+ 
+         float[] edgeA = edge ? dilate(a, w, h) : null;
+         float[] glowA = sigma > 0 ? blur(a, w, h, sigma) : null;
+diff --git a/src/client/java/com/futureplus/client/TextSoften.java b/src/client/java/com/futureplus/client/TextSoften.java
+new file mode 100644
+index 0000000..8549959
+--- /dev/null
++++ b/src/client/java/com/futureplus/client/TextSoften.java
+@@ -0,0 +1,57 @@
++package com.futureplus.client;
++
++/**
++ * Glyph edge softening for the Font+ engine.
++ *
++ * The Arial based glyphs are rasterized with a very crisp edge (contrast curve + whole-pixel snapping). This applies a
++ * small separable Gaussian blur to the glyph coverage so strokes get a softer, rounder look while the font itself
++ * (shapes, metrics) stays Arial based. sigma is in screen pixels (the glyph bitmaps are 1:1 with screen pixels).
++ */
++final class TextSoften {
++    private TextSoften() {}
++
++    /** Extra bitmap margin (pixels) the blur needs on each side. */
++    static int padFor(float sigma) {
++        return sigma <= 0f ? 0 : (int) Math.ceil(sigma * 2.0);
++    }
++
++    /**
++     * Gaussian blur of a coverage map (0..1). A small gain compensates the peak loss of thin strokes,
++     * so the text gets softer without turning pale.
++     */
++    static float[] blur(float[] a, int w, int h, float sigma) {
++        if (sigma <= 0f) return a;
++        int r = Math.max(1, (int) Math.ceil(sigma * 2.0));
++        float[] k = new float[r * 2 + 1];
++        float sum = 0f;
++        for (int i = -r; i <= r; i++) {
++            k[i + r] = (float) Math.exp(-(i * i) / (2.0 * sigma * sigma));
++            sum += k[i + r];
++        }
++        for (int i = 0; i < k.length; i++) k[i] /= sum;
++
++        float[] t = new float[a.length], o = new float[a.length];
++        for (int y = 0; y < h; y++) {
++            for (int x = 0; x < w; x++) {
++                float v = 0f;
++                for (int i = -r; i <= r; i++) {
++                    int xx = x + i;
++                    if (xx >= 0 && xx < w) v += a[y * w + xx] * k[i + r];
++                }
++                t[y * w + x] = v;
++            }
++        }
++        float gain = 1f + 0.6f * sigma;
++        for (int y = 0; y < h; y++) {
++            for (int x = 0; x < w; x++) {
++                float v = 0f;
++                for (int i = -r; i <= r; i++) {
++                    int yy = y + i;
++                    if (yy >= 0 && yy < h) v += t[yy * w + x] * k[i + r];
++                }
++                o[y * w + x] = Math.min(1f, v * gain);
++            }
++        }
++        return o;
++    }
++}

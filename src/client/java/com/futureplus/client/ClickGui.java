@@ -13,6 +13,8 @@ import net.minecraft.client.input.KeyEvent;
 import net.minecraft.client.input.MouseButtonEvent;
 import net.minecraft.client.renderer.RenderPipelines;
 import net.minecraft.network.chat.Component;
+import net.minecraft.network.chat.Style;
+import net.minecraft.network.chat.TextColor;
 import net.minecraft.resources.Identifier;
 
 import java.io.InputStream;
@@ -176,7 +178,6 @@ public final class ClickGui extends Screen {
     }
 
     static void saveModSettings() {
-        FontMod.applyPending();
         try {
             if (modCfgPath == null) return;
             Properties p = new Properties();
@@ -320,6 +321,28 @@ public final class ClickGui extends Screen {
     }
 
     private static final Set<String> EXPANDED = new HashSet<>();
+    private static final Map<String, Boolean> moduleStates = new HashMap<>();
+
+    private static void updateModuleFeedback(Minecraft mc) {
+        if (mc.player == null) {
+            moduleStates.clear();
+            return;
+        }
+        boolean inClickGui = mc.screen instanceof ClickGui;
+        for (Category cat : CATEGORIES) for (Entry e : cat.entries) {
+            boolean enabled = e.getter().getAsBoolean();
+            Boolean old = moduleStates.put(e.name(), enabled);
+            if (old == null || old == enabled || inClickGui) continue;
+            int theme = themeColor(0.25f);
+            Component message = Component.literal("[").withStyle(Style.EMPTY.withColor(TextColor.fromRgb(theme)))
+                .append(Component.literal("Future+").withStyle(Style.EMPTY.withColor(TextColor.fromRgb(theme))))
+                .append(Component.literal("] ").withStyle(Style.EMPTY.withColor(TextColor.fromRgb(theme))))
+                .append(Component.literal(enabled ? "enabled " : "disabled ").withStyle(Style.EMPTY.withColor(
+                    TextColor.fromRgb(enabled ? 0x55FF55 : 0xFF5555))))
+                .append(Component.literal("\"" + e.name() + "\"").withStyle(Style.EMPTY.withColor(TextColor.fromRgb(theme))));
+            mc.gui.getChat().addClientSystemMessage(message);
+        }
+    }
 
     /** If panels weren't moved by hand, fit them on screen: a panel that doesn't fit to the right goes under the shortest column. */
     private static boolean panelsMoved;
@@ -556,6 +579,7 @@ public final class ClickGui extends Screen {
             category));
 
         ClientTickEvents.END_CLIENT_TICK.register(mc -> {
+            updateModuleFeedback(mc);
             if (mc.screen == null && guiKey.consumeClick()) {
                 mc.setScreen(new ClickGui());
             }
@@ -614,7 +638,8 @@ public final class ClickGui extends Screen {
         if (themeIdx == THEME_NAMES.length - 1) { // Rainbow
             return hsv(u * 0.35f + t * 0.12f + m * 0.12f, 0.62f, 1.0f);
         }
-        return lerpRgb(THEME_COLORS[themeIdx][0], THEME_COLORS[themeIdx][1], m);
+        // Keep each selected theme at its brightest accent; purple-pink uses the pink endpoint.
+        return THEME_COLORS[themeIdx][themeIdx == 1 ? 1 : 0];
     }
 
     private static int accent(float t) { return themeMix(0.0f, 0.0f, t); }
@@ -760,6 +785,7 @@ public final class ClickGui extends Screen {
 
         float closeP = closeTime < 0 ? 0f : (now - closeTime) / (float) OPEN_MS;
         if (closeTime >= 0 && closeP >= 1f) {
+            FontMod.applyPending();
             Minecraft.getInstance().setScreen(null);
             return;
         }

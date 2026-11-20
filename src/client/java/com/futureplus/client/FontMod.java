@@ -47,11 +47,13 @@ public final class FontMod {
     // reference partial pixel ratio 0.396 / coverage 0.726; unhinted 0.395 / 0.696; hinted 0.247 / 0.821 (pixelated, bold)
     private static boolean antialias = true, fractional = true;
     private static double contrast = 0.5;   // the user's preference
+    private static double softness = 0.45;  // glyph edge softening (Gaussian sigma, screen pixels; 0 = sharp)
     private static boolean reloadPending = false;
 
     static boolean antialias() { return antialias; }
     static boolean fractional() { return fractional; }
     static float contrast() { return (float) contrast; }
+    static float softness() { return (float) softness; }
 
     /** Raster setting changed: rebuild the HD textures; the game font reloads when the ClickGui closes. */
     private static void rasterChanged() {
@@ -161,6 +163,7 @@ public final class FontMod {
                 Setting.bool("Antialiasing", () -> antialias, v -> { if (antialias != v) { antialias = v; rasterChanged(); } }),
                 Setting.bool("Fractional metrics", () -> fractional, v -> { if (fractional != v) { fractional = v; rasterChanged(); } }),
                 Setting.num("Text contrast", 0.5, 2.0, 0.05, () -> contrast, v -> { if (Math.abs(contrast - v) > 1e-6) { contrast = v; rasterChanged(); } }),
+                Setting.num("Text softness", 0.0, 1.5, 0.05, () -> softness, v -> { if (Math.abs(softness - v) > 1e-6) { softness = v; rasterChanged(); } }),
                 Setting.bool("Glow (HUD only)", () -> glow, v -> glow = v),
                 Setting.num("Glow strength", 1, 10, 1, () -> glowStrength, v -> glowStrength = (int) v).when(() -> glow),
                 Setting.num("Glow radius", 1, 8, 1, () -> glowRadius, v -> glowRadius = (int) v).when(() -> glow),

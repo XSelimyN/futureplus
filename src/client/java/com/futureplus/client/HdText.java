@@ -152,7 +152,8 @@ final class HdText {
         xs[s.length()] = adv;
 
         int blurR = sigma > 0 ? (int) Math.ceil(sigma * 3) : 0;
-        int pad = 2 + blurR + (style >= 2 ? linePx / 4 : 0); // italic overhang + halo margin
+        float soft = FontMod.softness();
+        int pad = 2 + blurR + TextSoften.padFor(soft) + (style >= 2 ? linePx / 4 : 0); // italic overhang + halo + soft edge margin
         int w = (int) Math.ceil(adv) + pad * 2;
         int h = linePx + pad * 2;
         float baseline = pad + Math.round((linePx - (asc + desc)) / 2f + asc); // baseline on a whole pixel
@@ -175,7 +176,14 @@ final class HdText {
         int n = w * h;
         int[] argb = ((java.awt.image.DataBufferInt) img.getRaster().getDataBuffer()).getData();
         float[] a = new float[n];
-        for (int i = 0; i < n; i++) a[i] = CURVE[argb[i] >>> 24];
+        if (soft > 0f) {
+            // soften the raw coverage first, then apply the contrast curve
+            for (int i = 0; i < n; i++) a[i] = (argb[i] >>> 24) / 255f;
+            a = TextSoften.blur(a, w, h, soft);
+            for (int i = 0; i < n; i++) a[i] = CURVE[Math.min(255, Math.round(a[i] * 255f))];
+        } else {
+            for (int i = 0; i < n; i++) a[i] = CURVE[argb[i] >>> 24];
+        }
 
         float[] edgeA = edge ? dilate(a, w, h) : null;
         float[] glowA = sigma > 0 ? blur(a, w, h, sigma) : null;

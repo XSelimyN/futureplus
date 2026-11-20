@@ -146,7 +146,8 @@ final class AwtGlyphProvider implements GlyphProvider {
         Rectangle b = gv.getPixelBounds(FRC, 0f, 0f);
         if (b.width <= 0 || b.height <= 0) return null;
 
-        int pad = 1;
+        float sigma = FontMod.softness();
+        int pad = 1 + TextSoften.padFor(sigma);                  // extra margin so the soft edge isn't clipped
         int w = b.width + pad * 2, h = b.height + pad * 2;
         BufferedImage img = new BufferedImage(w, h, BufferedImage.TYPE_INT_ARGB);
         Graphics2D g2 = img.createGraphics();
@@ -163,7 +164,15 @@ final class AwtGlyphProvider implements GlyphProvider {
         // getRGB converts colors pixel by pixel; reading alpha from the raw array is much faster
         int[] argb = ((DataBufferInt) img.getRaster().getDataBuffer()).getData();
         byte[] lum = new byte[w * h];
-        for (int i = 0; i < lum.length; i++) lum[i] = LUT[argb[i] >>> 24];
+        if (sigma > 0f) {
+            // soften the raw coverage first, then apply the contrast curve
+            float[] cov = new float[lum.length];
+            for (int i = 0; i < cov.length; i++) cov[i] = (argb[i] >>> 24) / 255f;
+            cov = TextSoften.blur(cov, w, h, sigma);
+            for (int i = 0; i < lum.length; i++) lum[i] = LUT[Math.min(255, Math.round(cov[i] * 255f))];
+        } else {
+            for (int i = 0; i < lum.length; i++) lum[i] = LUT[argb[i] >>> 24];
+        }
         return new Raster(lum, w, h, b.x - pad, b.y - pad);
     }
 
